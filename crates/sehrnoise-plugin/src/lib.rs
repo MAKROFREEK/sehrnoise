@@ -25,6 +25,7 @@ use sehrnoise_core::{EngineParams, NoiseEngine, Warp, Width, DEFAULT_CEILING_DB,
 pub mod access;
 pub mod control;
 pub mod editor;
+pub mod settings;
 pub mod ui;
 pub mod userpresets;
 

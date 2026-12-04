@@ -57,6 +57,7 @@ fetched, decompiled or captured. No sound of it was copied.
 | `clap-sys` | MIT / Apache-2.0 | the CLAP C API |
 | `vst3` (Rust bindings, vendors the VST3 SDK headers) | MIT / Apache-2.0 | the VST3 C API |
 | `serde`, `toml` | MIT / Apache-2.0 | parsing `assets/presets.toml` at build time |
+| `serde`, `serde_json` | MIT / Apache-2.0 | reading and writing the user preset and launch settings JSON at runtime |
 | `rustfft` (dev only) | MIT | the FFT in the test suite's own measurements |
 | `clap`, `cpal`, `jack`, `midir` (standalone only) | MIT / Apache-2.0 | the standalone application's audio ports |
 

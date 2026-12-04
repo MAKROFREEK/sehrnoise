@@ -15,3 +15,4 @@ publish = false
 sehrnoise-core = { workspace = true }
 sehrnoise-plugin = { path = "../sehrnoise-plugin" }
 nice-plug = { workspace = true, features = ["standalone"] }
+cpal = "0.18"

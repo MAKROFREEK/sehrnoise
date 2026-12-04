@@ -4,11 +4,12 @@
 //! the plugin's editor and the standalone application. Nothing here decides
 //! what the sound is: the panel only reads and writes parameters.
 
-use egui::{ComboBox, DragValue, Key, Slider, TextEdit, Ui};
+use egui::{ComboBox, DragValue, Key, RichText, Slider, TextEdit, Ui};
 use sehrnoise_core::preset::PRESETS;
-use sehrnoise_core::{NUM_BANDS, Warp, Width};
+use sehrnoise_core::{Warp, Width, NUM_BANDS};
 
 use crate::access::ParamAccess;
+use crate::settings::{Backend, SettingsPanel, SettingsView};
 use crate::userpresets::{UserPreset, UserPresetStore};
 
 /// What the user asked for in this frame.
@@ -55,17 +56,171 @@ pub fn decibel_text(value: f32) -> String {
 /// [`crate::userpresets`]'s limit, which would not fit. The full name is
 /// in the file and in the dropdown's own list; only the closed text is
 /// shortened.
-const NAME_DISPLAY_CHARS: usize = 20;
+const NAME_DISPLAY_CHARS: usize = 18;
 
 /// Shorten a preset name for the dropdown's closed text.
 fn display_name(name: &str) -> String {
-    if name.chars().count() <= NAME_DISPLAY_CHARS {
-        name.to_string()
+    shorten(name, NAME_DISPLAY_CHARS)
+}
+
+/// How much of an output-device name the modal shows. Device names can be
+/// long (`alsa_output.usb-…`), and the grid must stay inside 575 pt.
+const DEVICE_DISPLAY_CHARS: usize = 40;
+
+/// Shorten text to `limit` whole characters, with an ellipsis.
+fn shorten(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        text.to_string()
     } else {
-        let mut short: String = name.chars().take(NAME_DISPLAY_CHARS).collect();
+        let mut short: String = text.chars().take(limit).collect();
         short.push('…');
         short
     }
+}
+
+/// Shorten from the middle, keeping both ends: a device's distinguishing
+/// suffix is often at the end (`…-00.HiFi__Line1__sink`).
+fn shorten_middle(text: &str, limit: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= limit {
+        return text.to_string();
+    }
+    let head = limit / 2;
+    let tail = limit - head - 1;
+    let mut short: String = chars[..head].iter().collect();
+    short.push('…');
+    short.extend(chars[chars.len() - tail..].iter());
+    short
+}
+
+/// The Linux audio quick fix shown in the Settings modal (T8.4b).
+///
+/// Plain text: every command is meant to be read and typed, and the common
+/// case is a USB interface that PipeWire owns while ALSA still points at the
+/// onboard card.
+pub const LINUX_AUDIO_HELP: &str = "\
+• Check the default sink: pactl info, wpctl status.
+• Route ALSA's default through PipeWire:
+  sudo ln -s
+  /usr/share/alsa/alsa.conf.d/99-pipewire-default.conf
+  /etc/alsa/conf.d/99-pipewire-default.conf
+• Recommended: pipewire-audio. pipewire-pulse is the recommended
+  PulseAudio-compatible server; add pipewire-jack only when a JACK
+  client needs it.
+• If ALSA or PipeWire rejects period 512, set period size 1024.
+• On Linux the app starts on Auto (JACK, then ALSA). It never changes
+  the system's audio settings itself.";
+
+/// Whether the Settings button belongs in this panel: standalone only, and
+/// not while the Save prompt has taken over the preset row (T8.4b).
+fn settings_button_visible(settings: &SettingsPanel, prompt_open: bool) -> bool {
+    settings.view().is_some() && !prompt_open
+}
+
+/// The backend's name as the modal shows it.
+fn backend_label(backend: Backend) -> &'static str {
+    match backend {
+        Backend::Auto => "Auto",
+        Backend::Alsa => "ALSA",
+        Backend::Jack => "JACK",
+        Backend::Dummy => "Dummy",
+    }
+}
+
+/// The output device, or what an unset device means.
+fn device_label(view: &SettingsView) -> String {
+    match view.output_device() {
+        Some(name) => shorten_middle(name, DEVICE_DISPLAY_CHARS),
+        None => "System default".to_string(),
+    }
+}
+
+/// The sample rate in the form the modal shows it.
+fn sample_rate_label(rate: f32) -> String {
+    format!("{rate:.0} Hz")
+}
+
+/// The period size, or that the launcher probes the device.
+fn period_label(period: Option<u32>) -> String {
+    match period {
+        Some(frames) => format!("{frames} frames"),
+        None => "Auto (probed at launch)".to_string(),
+    }
+}
+
+/// One row of the settings grid, with its command-line marker.
+fn settings_line(ui: &mut Ui, name: &str, value: &str, overridden: bool) {
+    ui.label(name);
+    ui.label(value);
+    if overridden {
+        ui.weak("set on the command line");
+    } else {
+        ui.label("");
+    }
+    ui.end_row();
+}
+
+/// The read-only Settings modal (T8.4b).
+fn settings_modal(ui: &mut Ui, settings: &mut SettingsPanel) -> egui::Rect {
+    let Some(view) = settings.view() else {
+        return egui::Rect::NOTHING;
+    };
+    let overrides = view.overrides();
+    let modal = egui::Modal::new(egui::Id::unique("sehrnoise_settings")).show(ui.ctx(), |ui| {
+        ui.set_width(520.0);
+        ui.heading("Audio settings");
+        ui.add_space(4.0);
+        egui::Grid::new("sehrnoise_settings_values")
+            .num_columns(3)
+            .spacing([12.0, 4.0])
+            .show(ui, |ui| {
+                settings_line(
+                    ui,
+                    "Backend",
+                    backend_label(view.backend()),
+                    overrides.backend,
+                );
+                ui.label("Output device");
+                let full_device = view.output_device().unwrap_or("System default");
+                ui.label(device_label(view)).on_hover_text(full_device);
+                if overrides.output_device {
+                    ui.weak("set on the command line");
+                } else {
+                    ui.label("");
+                }
+                ui.end_row();
+                settings_line(
+                    ui,
+                    "Sample rate",
+                    &sample_rate_label(view.sample_rate()),
+                    overrides.sample_rate,
+                );
+                settings_line(
+                    ui,
+                    "Period size",
+                    &period_label(view.period_size()),
+                    overrides.period_size,
+                );
+            });
+        if cfg!(target_os = "linux") {
+            ui.separator();
+            ui.label(RichText::new("Audio on Linux").strong());
+            egui::ScrollArea::vertical()
+                .max_height(140.0)
+                .show(ui, |ui| {
+                    ui.label(RichText::new(LINUX_AUDIO_HELP).small());
+                });
+        }
+        ui.add_space(6.0);
+        if ui.button("Close").clicked() {
+            ui.close();
+        }
+        ui.min_rect()
+    });
+    if modal.should_close() {
+        settings.close();
+    }
+    modal.inner
 }
 
 /// Draw the whole panel.
@@ -81,8 +236,18 @@ fn display_name(name: &str) -> String {
 /// the output row became vertical spacing: a separator spans whatever
 /// width is available, and inside the centred box that would be the whole
 /// window, not the box.
-pub fn draw(ui: &mut Ui, access: &dyn ParamAccess, store: &mut UserPresetStore) -> UiActions {
-    egui::Area::new(egui::Id::unique("sehrnoise_panel"))
+///
+/// `settings` is `Some` only in the standalone application (T8.4b): it adds
+/// the Settings button and the read-only modal. A plugin editor passes
+/// `None` and draws neither.
+pub fn draw(
+    ui: &mut Ui,
+    access: &dyn ParamAccess,
+    store: &mut UserPresetStore,
+    settings: &mut SettingsPanel,
+) -> UiActions {
+    let show_settings = settings_button_visible(settings, store.prompt_open());
+    let actions = egui::Area::new(egui::Id::unique("sehrnoise_panel"))
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .fade_in(false)
         .show(ui.ctx(), |ui| {
@@ -92,14 +257,14 @@ pub fn draw(ui: &mut Ui, access: &dyn ParamAccess, store: &mut UserPresetStore) 
             // the DragValue texts and the preset's name are not always
             // the same width, and a breathing box wiggles on its anchor
             // every frame the values change.
-            let band_row_width = NUM_BANDS as f32 * SLIDER_SIZE[0]
-                + (NUM_BANDS as f32 - 1.0) * BAND_SPACING;
+            let band_row_width =
+                NUM_BANDS as f32 * SLIDER_SIZE[0] + (NUM_BANDS as f32 - 1.0) * BAND_SPACING;
             ui.set_min_width(band_row_width);
             ui.set_max_width(band_row_width);
 
             let mut actions = UiActions::default();
 
-            preset_row(ui, access, store, &mut actions);
+            preset_row(ui, access, store, show_settings, settings, &mut actions);
             ui.add_space(4.0);
             band_row(ui, access);
             ui.add_space(4.0);
@@ -110,7 +275,13 @@ pub fn draw(ui: &mut Ui, access: &dyn ParamAccess, store: &mut UserPresetStore) 
 
             actions
         })
-        .inner
+        .inner;
+
+    if settings.is_open() {
+        settings_modal(ui, settings);
+    }
+
+    actions
 }
 
 /// The preset row: the dropdown, the randomize button, the drift toggle and
@@ -128,6 +299,8 @@ fn preset_row(
     ui: &mut Ui,
     access: &dyn ParamAccess,
     store: &mut UserPresetStore,
+    show_settings: bool,
+    settings: &mut SettingsPanel,
     actions: &mut UiActions,
 ) {
     if store.prompt_open() {
@@ -136,6 +309,12 @@ fn preset_row(
     }
 
     ui.horizontal(|ui| {
+        // Five controls share the pinned row width now that Settings sits
+        // beside Save. Tighter gaps and button padding keep a long preset
+        // name from pushing the row past the sliders below (T8.4b).
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().button_padding.x = 5.0;
+
         // What the dropdown is currently on. A user preset sits past the
         // built-in table: the host's preset parameter cannot hold that
         // index (its range is the built-ins), so the display half lives in
@@ -181,11 +360,7 @@ fn preset_row(
                 if !store.is_empty() {
                     ui.separator();
                     for (index, preset) in store.presets().iter().enumerate() {
-                        ui.selectable_value(
-                            &mut selected,
-                            built_ins + index as i32,
-                            &preset.name,
-                        );
+                        ui.selectable_value(&mut selected, built_ins + index as i32, &preset.name);
                     }
                 }
             });
@@ -228,6 +403,10 @@ fn preset_row(
 
         if ui.button("Save").clicked() {
             store.open_prompt();
+        }
+
+        if show_settings && ui.button("Settings").clicked() {
+            settings.open();
         }
     });
 }
@@ -337,7 +516,9 @@ fn band_row(ui: &mut Ui, access: &dyn ParamAccess) {
             ui.vertical(|ui| {
                 let slider = ui.add_sized(
                     SLIDER_SIZE,
-                    Slider::new(&mut value, BAND_RANGE).vertical().show_value(false),
+                    Slider::new(&mut value, BAND_RANGE)
+                        .vertical()
+                        .show_value(false),
                 );
                 if slider.changed() {
                     access.set_band_db(band, value - offset);
@@ -442,9 +623,10 @@ pub fn apply_preset(access: &dyn ParamAccess, index: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::Settings;
+    use sehrnoise_core::NUM_BANDS;
     use std::cell::Cell;
     use std::path::PathBuf;
-    use sehrnoise_core::NUM_BANDS;
 
     /// A set of parameters that lives in a plain struct.
     ///
@@ -567,14 +749,125 @@ mod tests {
     fn the_panel_draws_without_a_host() {
         let access = TestAccess::default();
         let mut store = detached_store();
+        let mut settings = SettingsPanel::new(None);
         let context = egui::Context::default();
         let output = context.run_ui(egui::RawInput::default(), |ui| {
-            let actions = draw(ui, &access, &mut store);
+            let actions = draw(ui, &access, &mut store, &mut settings);
             assert!(!actions.randomize);
         });
-        // The fonts have to be rasterised, or the textures are dropped.
+        finish_frame(&context, output);
+    }
+
+    #[test]
+    fn the_settings_button_is_standalone_only_and_hidden_while_naming() {
+        let view = SettingsView::from_launch(&Settings::default(), &[]);
+        let with_settings = SettingsPanel::new(Some(view));
+        let without = SettingsPanel::new(None);
+        assert!(settings_button_visible(&with_settings, false));
+        assert!(!settings_button_visible(&without, false));
+        assert!(!settings_button_visible(&with_settings, true));
+    }
+
+    #[test]
+    fn the_preset_row_fits_the_panel_with_the_settings_button() {
+        let dir = std::env::temp_dir()
+            .join("sehrnoise-ui-tests")
+            .join(format!("{}-row-width", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = UserPresetStore::at(dir.join("user-presets.json"));
+        store
+            .commit(UserPreset {
+                name: "n".repeat(32),
+                bands_db: [0.0; NUM_BANDS],
+                warp: Warp::Reset,
+                width: Width::Normal,
+            })
+            .unwrap();
+        let access = TestAccess::default();
+        access.set_mode(crate::control::MODE_PRESET);
+        access.set_user_selected(Some(0));
+        let mut settings = SettingsPanel::new(None);
+        let mut actions = UiActions::default();
+        let context = egui::Context::default();
+        let output = context.run_ui(egui::RawInput::default(), |ui| {
+            let rect = ui
+                .horizontal(|ui| {
+                    preset_row(ui, &access, &mut store, true, &mut settings, &mut actions);
+                })
+                .response
+                .rect;
+            assert!(
+                rect.width() <= 442.0,
+                "the preset row is {} pt wide; the panel is 442 pt",
+                rect.width()
+            );
+        });
+        finish_frame(&context, output);
+    }
+
+    #[test]
+    fn the_help_covers_the_linux_quick_fix() {
+        for needle in [
+            "pactl info",
+            "wpctl status",
+            "99-pipewire-default.conf",
+            "pipewire-audio",
+            "pipewire-pulse",
+            "pipewire-jack",
+            "PulseAudio-compatible",
+            "512",
+            "1024",
+            "Auto",
+            "ALSA",
+        ] {
+            assert!(
+                LINUX_AUDIO_HELP.contains(needle),
+                "the help never mentions {needle}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_modal_names_defaults_and_saved_values() {
+        let defaults = SettingsView::from_launch(&Settings::default(), &[]);
+        assert_eq!(backend_label(defaults.backend()), "Auto");
+        assert_eq!(device_label(&defaults), "System default");
+        assert_eq!(sample_rate_label(defaults.sample_rate()), "48000 Hz");
+        assert_eq!(
+            period_label(defaults.period_size()),
+            "Auto (probed at launch)"
+        );
+
+        let saved = Settings {
+            backend: Some(Backend::Jack),
+            output_device: Some("hw:1".to_string()),
+            sample_rate: Some(44_100.0),
+            period_size: Some(1024),
+        };
+        let saved = SettingsView::from_launch(&saved, &[]);
+        assert_eq!(backend_label(saved.backend()), "JACK");
+        assert_eq!(device_label(&saved), "hw:1");
+        assert_eq!(sample_rate_label(saved.sample_rate()), "44100 Hz");
+        assert_eq!(period_label(saved.period_size()), "1024 frames");
+
+        let long = SettingsView::from_launch(
+            &Settings {
+                output_device: Some("alsa_output.usb-".repeat(4)),
+                ..Settings::default()
+            },
+            &[],
+        );
+        let shown = device_label(&long);
+        assert_eq!(shown.chars().count(), DEVICE_DISPLAY_CHARS);
+        assert!(
+            shown.ends_with("usb-"),
+            "the distinguishing suffix was lost"
+        );
+    }
+
+    /// Apply the frame's texture changes, or dropping them panics.
+    fn finish_frame(context: &egui::Context, output: egui::FullOutput) {
         let _ = context.tessellate(output.shapes, output.pixels_per_point);
-        // The fonts have to be rasterised, or the textures are dropped.
         let mut delta = output.textures_delta;
         let manager = context.tex_manager();
         let mut manager = manager.write();
@@ -584,8 +877,99 @@ mod tests {
             }
         }
         drop(manager);
-        // The delta complains if it is dropped with changes in it.
         delta.clear();
+    }
+
+    #[test]
+    fn the_settings_modal_draws_at_the_design_size() {
+        let access = TestAccess::default();
+        let mut store = detached_store();
+        let view = SettingsView::from_launch(&Settings::default(), &[]);
+        let mut settings = SettingsPanel::new(Some(view));
+        settings.open();
+        let context = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(575.0, 310.0),
+            )),
+            ..Default::default()
+        };
+        let output = context.run_ui(input, |ui| {
+            draw(ui, &access, &mut store, &mut settings);
+        });
+        finish_frame(&context, output);
+        assert!(settings.is_open(), "the modal closed without input");
+    }
+
+    #[test]
+    fn the_settings_modal_fits_the_design_window() {
+        let view = SettingsView::from_launch(&Settings::default(), &[]);
+        let mut settings = SettingsPanel::new(Some(view));
+        settings.open();
+        let mut content = None;
+        let context = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(575.0, 310.0),
+            )),
+            ..Default::default()
+        };
+        let output = context.run_ui(input, |ui| {
+            content = Some(settings_modal(ui, &mut settings));
+        });
+        finish_frame(&context, output);
+        let content = content.unwrap();
+        assert!(
+            content.width() <= 575.0 && content.height() <= 310.0,
+            "the modal's content is {}×{}, bigger than the window",
+            content.width(),
+            content.height()
+        );
+    }
+
+    #[test]
+    fn the_settings_modal_closes_on_escape() {
+        let access = TestAccess::default();
+        let mut store = detached_store();
+        let view = SettingsView::from_launch(&Settings::default(), &[]);
+        let mut settings = SettingsPanel::new(Some(view));
+        settings.open();
+        let context = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(575.0, 310.0));
+        // The modal becomes "top" on the frame after it first appears, so
+        // give it one frame before sending the key.
+        let output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                draw(ui, &access, &mut store, &mut settings);
+            },
+        );
+        finish_frame(&context, output);
+        assert!(settings.is_open());
+
+        let output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                draw(ui, &access, &mut store, &mut settings);
+            },
+        );
+        finish_frame(&context, output);
+        assert!(!settings.is_open(), "Escape did not close the modal");
     }
 
     #[test]
@@ -638,11 +1022,15 @@ mod tests {
 
         // Band 0 was saved out of range on purpose; applying clamps it.
         for band in 0..NUM_BANDS {
-            let wanted = store.presets()[0].bands_db[band]
-                .clamp(*BAND_RANGE.start(), *BAND_RANGE.end());
+            let wanted =
+                store.presets()[0].bands_db[band].clamp(*BAND_RANGE.start(), *BAND_RANGE.end());
             assert_eq!(access.band_db(band), wanted);
         }
-        assert_eq!(access.band_db(0), 32.0, "100 dB must clamp to the slider's range");
+        assert_eq!(
+            access.band_db(0),
+            32.0,
+            "100 dB must clamp to the slider's range"
+        );
         assert_eq!(access.warp(), Warp::Slower);
         assert_eq!(access.width(), Width::Wide);
     }
@@ -677,7 +1065,7 @@ mod tests {
 
         commit_save(&access, &mut store);
 
-        assert!(!store.prompt_open(), "the prompt closed");
+        assert!(!store.prompt_open(), "the prompt stayed open");
         assert_eq!(store.presets().len(), 1);
         let saved = &store.presets()[0];
         assert_eq!(saved.name, "Typed", "the name is trimmed");
@@ -697,7 +1085,7 @@ mod tests {
 
         commit_save(&access, &mut store);
 
-        assert!(store.prompt_open(), "the prompt stayed open");
+        assert!(store.prompt_open(), "the prompt closed");
         assert!(store.error().is_some());
         assert!(store.presets().is_empty());
     }
@@ -726,21 +1114,10 @@ mod tests {
         store.open_prompt();
         *store.buffer_mut() = "Drawn".to_string();
         let context = egui::Context::default();
+        let mut settings = SettingsPanel::new(None);
         let output = context.run_ui(egui::RawInput::default(), |ui| {
-            let _actions = draw(ui, &access, &mut store);
+            let _actions = draw(ui, &access, &mut store, &mut settings);
         });
-        // The text edit rasterises the fonts: the deltas have to be
-        // applied, or dropping them panics (as in `the_panel_draws_…`).
-        let _ = context.tessellate(output.shapes, output.pixels_per_point);
-        let mut delta = output.textures_delta;
-        let manager = context.tex_manager();
-        let mut manager = manager.write();
-        for (id, images) in delta.set.iter() {
-            for image in images {
-                manager.set(*id, image.clone());
-            }
-        }
-        drop(manager);
-        delta.clear();
+        finish_frame(&context, output);
     }
 }
