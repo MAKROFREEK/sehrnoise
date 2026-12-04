@@ -951,7 +951,7 @@ Written by the same agent. **Uncommitted**; §24.1 still holds for this synced c
 
 ### 26.3 GitHub branch
 
-The repository is `https://github.com/MAKROFREEK/sehrnoise` (public, default `main`, `gh` authenticated as MAKROFREEK). The vault copy was initialised as a git repo against `origin/main`, and the T8.4a/b work went to a separate branch for the author to merge. The remote's previous head was `4997713` (2026-11-18); the branch also carries the local T8.1/8.2 docs that were not on `main`.
+The repository is `https://github.com/MAKROFREEK/sehrnoise` (public, default `main`, `gh` authenticated as MAKROFREEK). The vault copy was initialised as a git repo against `origin/main`; T8.4a/b is commit `960f84d` on branch **`t8.4-settings-menu`**, pushed and opened as **PR #1** (`https://github.com/MAKROFREEK/sehrnoise/pull/1`). The remote's previous head was `4997713` (2026-11-18); the branch also carries the local T8.1/8.2 docs that were not on `main`.
 
 ### 26.4 Next
 
