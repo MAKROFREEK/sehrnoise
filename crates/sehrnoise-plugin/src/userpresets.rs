@@ -170,7 +170,13 @@ impl UserPresetStore {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
             Err(e) => {
-                eprintln!("sehrnoise: cannot read {}: {e}", path.display());
+                eprintln!(
+                    "sehrnoise: cannot read {}: {e}; \
+                     keeping a copy as {}.bak",
+                    path.display(),
+                    path.display()
+                );
+                let _ = std::fs::copy(path, path.with_extension("json.bak"));
                 return Vec::new();
             }
         };
@@ -319,7 +325,13 @@ fn truncate(text: &str, limit: usize) -> String {
 /// specification requires) and falls back to `$HOME/.config`; macOS uses
 /// `~/Library/Application Support`; Windows uses `%APPDATA%`.
 pub fn default_path() -> Option<PathBuf> {
-    let dir = match std::env::consts::OS {
+    Some(path_in(default_config_dir()?))
+}
+
+/// The platform's configuration directory, before the `sehrnoise` folder is
+/// added. Public so the standalone's settings file lands beside the presets.
+pub fn default_config_dir() -> Option<PathBuf> {
+    match std::env::consts::OS {
         "linux" => linux_config_dir(
             std::env::var("XDG_CONFIG_HOME").ok(),
             std::env::var("HOME").ok(),
@@ -329,8 +341,7 @@ pub fn default_path() -> Option<PathBuf> {
             .map(|home| PathBuf::from(home).join("Library/Application Support")),
         "windows" => std::env::var("APPDATA").ok().map(PathBuf::from),
         _ => None,
-    }?;
-    Some(path_in(dir))
+    }
 }
 
 /// The file's path inside a configuration directory.

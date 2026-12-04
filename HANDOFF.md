@@ -847,3 +847,112 @@ Author's verdict on T7.14: "almost perfect, MUCH MUCH better", **residual jitter
 - CI runs on the push + tag; `gh run watch` started — §22.5's rule stands: check `gh run list` before assuming the release job's per-OS archives arrived.
 
 **pgrep trap hit this session**: `pgrep -f sehrnoise-standalone` matches the calling shell's own `bash -c` (pattern in its command line) — PIDs that change between checks = own probes, not instances. Use `ps -eo pid,comm,args | grep -i sehrnoise | grep -v grep` to count instances for real (§15.1's warning, sharpened).
+
+---
+
+## 24. Session of 2026-12-04 — USB-interface silence + settings-menu tickets
+
+### 24.1 Working copy has no `.git`
+
+`git status` / `git log` fail in `/home/jonesjc/Documents/Vault/1_projects/sehrnoise`: this synced copy has no repository. GitHub, tag and release claims in §22–§23 cannot be verified from here. Do not assume a commit has been made or pushed from this directory.
+
+### 24.2 Why the desktop has no audio
+
+Author reported: standalone compiles and runs, but no sound on the desktop; only difference from the working laptop is a USB audio interface. Diagnosed by launching the existing debug binary briefly; no source or system config changed.
+
+Confirmed:
+
+- PipeWire default sink is the USB interface:
+  `alsa_output.usb-BEHRINGER_UMC404HD_192k-00.HiFi__Line1__sink`.
+- While the app runs, it has `/dev/snd/pcmC0D0p` open = card 0, the onboard **HDA Intel PCH**, not the UMC.
+- No `sehrnoise` sink-input appears in PipeWire. The app never reaches PipeWire's default sink.
+- `pipewire-jack` is **not installed**; `jack2` is installed but no JACK server runs. nice-plug's `Auto` tries JACK first, fails, then falls back to ALSA.
+- `pipewire-audio` is installed, but `/etc/alsa/conf.d/99-pipewire-default.conf` is missing. `/usr/share/alsa/alsa.conf.d/99-pipewire-default.conf` exists. So ALSA's `default` resolves to onboard card 0, not PipeWire.
+- With the ALSA/PipeWire plugin path, the app's default 512-frame period fails:
+  `Buffer size 512 is not in the supported range 1024..=1024`.
+  `--period-size 1024` lets the process run, but still on onboard card 0.
+
+Quick fix documented in `TASKS.md` T8.4's help section: symlink the ALSA default to PipeWire, check `pactl info` / `wpctl status`, install `pipewire-jack` only if JACK is needed, use period 1024 when the plugin rejects 512. The system-level fix was **not applied**.
+
+### 24.3 Settings menu: tickets only
+
+Author asked for a Settings button right of Save, with a GUI for the CLI audio-output arguments. Design was grilled, then sliced with the to-tickets skill. All decisions and slices live in **`TASKS.md:404`**: parent **T8.4** plus **T8.4a–d**.
+
+Summary of the shape (do not restate the full ticket):
+
+- backend defaults to **Auto**; output device, sample rate, period size also exposed.
+- versioned `settings.json` beside `user-presets.json`; CLI > saved > default.
+- standalone only; restart whole app after Save; auto-relaunch acceptable.
+- live audio-only backend swap rejected: nice-plug's `Wrapper<P, B>` has no reconfiguration API.
+- help section for Linux ALSA/USB/PipeWire.
+- slices are linear: T8.4a → T8.4b → T8.4c → T8.4d.
+
+No settings code has been written.
+
+### 24.4 Suggested next step
+
+Start **T8.4a** (persisted launch settings) in `TASKS.md`. Keep the existing `supported_period_size` probe when no period is saved; only an explicit saved/CLI period should bypass it. Verify with the existing `cpal`/ALSA environment, but do not assume the UMC is reachable until the ALSA default or `pipewire-jack` issue is fixed.
+
+### 24.5 Suggested skills for the next agent
+
+Call the **Skill** tool for:
+
+- **`tdd`** — before implementing T8.4a's settings store, merge order and validation.
+- **`diagnosing-bugs`** — only if audio-route verification still disagrees with `pactl`/`wpctl`.
+- **`code-review`** — before treating the slice as done.
+
+---
+
+## 25. Session of 2026-12-04 (continued) — T8.4a persisted launch settings
+
+Written by the agent that implemented T8.4a. Everything here **uncommitted**; §24.1 still holds (this synced copy has no `.git`).
+
+### 25.1 What was built
+
+- **`crates/sehrnoise-standalone/src/settings.rs` (new).** `Settings` = four optional fields (`backend`, `output_device`, `sample_rate`, `period_size`); `None` = "use nice-plug's default". `SettingsStore::load()` / `::at(path)` reads versioned `settings.json`; missing = defaults; unreadable/invalid/future-version = `settings.json.bak` + defaults, original untouched. Parsing is strict about unknown keys; validation: backend is the four names (`auto`/`alsa`/`jack`/`dummy`), sample rate positive finite, period ≥ 1, blank device = default.
+- **`merge_args(cli, settings)`**: pure; appends `--backend`, `--output-device`, `--sample-rate`, `--period-size` only where the CLI did not already set them. CLI > saved > default. A saved backend the platform lacks (ALSA on macOS/Windows) is not injected, so clap cannot reject the launch.
+- **`main.rs`**: loads the store and merges before the existing period probe. Saved/CLI period therefore counts as explicit and skips the probe; no period (saved or CLI) keeps today's probe. JACK/Dummy also skip it, as before.
+- **`userpresets.rs`**: `default_config_dir()` split out of `default_path()` and made public, so settings reuse the same XDG/platform directory; `settings_path_in(dir)` puts `settings.json` beside `user-presets.json`.
+- **No UI, no save path yet** — T8.4b–d own the modal, editing and relaunch.
+
+### 25.2 Verification
+
+- `cargo test -p sehrnoise-standalone`: **18 tests** (path, missing/valid/corrupt/future/misspelled file, validation, merge injection, CLI precedence, hand-written file → args, period-is-explicit, probe decisions, Linux ALSA injection).
+- `cargo test --workspace`: **117 tests green**, zero warnings.
+- Manual smoke: a temp `XDG_CONFIG_HOME` with a valid hand-written file launches `--help`; a corrupt file launches and leaves `settings.json.bak` while the original stays put.
+- Fixed point: not a git repo, so the code-review ran against the current changed files rather than a commit diff.
+
+### 25.3 Open notes
+
+- `--version` / `-V` is listed by `wants_audio`, but nice-plug's clap config does not define it, so `--version` exits with clap's "unexpected argument". Pre-existing; not touched by T8.4a.
+- The ALSA/USB/PipeWire system problem in §24.2 is still unfixed; T8.4a only makes the route configurable.
+- Next slice: **T8.4b** (read-only Settings modal + Linux help), then T8.4c editing/save, T8.4d relaunch.
+
+---
+
+## 26. Session of 2026-12-04 (continued) — T8.4b Settings modal
+
+Written by the same agent. **Uncommitted**; §24.1 still holds for this synced copy.
+
+### 26.1 What was built
+
+- **`settings.rs` moved** from `sehrnoise-standalone` to `sehrnoise-plugin`. The shared panel lives in the plugin crate, so the settings data/store/merge had to live there too; the standalone imports `sehrnoise_plugin::settings`. Argument helpers (`arg_value`, `has_arg`) moved with it. Standalone's `serde`/`serde_json` deps removed (plugin already has them).
+- **`LaunchOverrides`** records which of backend/device/rate/period the CLI set; `launch_overrides(args)` fills it. **`SettingsView`** overlays the CLI values on the saved values, so the modal shows what this run actually uses, not just the file.
+- **UI**: a **Settings** button right of Save. It appears only when `SehrNoiseApp` built a `SettingsView` — `running_as_standalone()` checks the `SEHRNOISE_STANDALONE` env var set by the standalone's `main`, with the executable stem as fallback — and it is hidden while the Save-name prompt owns the row. The read-only modal shows the four fields with "set on the command line" markers, then the Linux ALSA/USB/PipeWire help (`LINUX_AUDIO_HELP`, Linux only) in a scroll area. Long device names are shortened in the middle, full name on hover. Close, Escape and backdrop click close it.
+- **Layout**: the preset row now carries five controls in 442 pt, so display names shortened to 18 chars, gaps to 4 pt and button padding to 5 pt. A test measures the row with a 32-char user preset and Settings present.
+- **Plugin editor**: `SettingsPanel` has no view, so no button and no modal; tested.
+
+### 26.2 Verification
+
+- `cargo test -p sehrnoise-plugin`: **63 tests** (incl. CLI overlay, override flags, help content, button visibility, modal 575×310 fit, Escape close, plugin-editor absence, platform backend fallback).
+- `cargo test -p sehrnoise-standalone`: **4 tests** (probe wiring).
+- `cargo test --workspace`: **130 tests green**, zero warnings.
+- No live window was opened: the modal is drawn in headless egui at 575×310 and the content rect is asserted to fit.
+
+### 26.3 GitHub branch
+
+The repository is `https://github.com/MAKROFREEK/sehrnoise` (public, default `main`, `gh` authenticated as MAKROFREEK). The vault copy was initialised as a git repo against `origin/main`, and the T8.4a/b work went to a separate branch for the author to merge. The remote's previous head was `4997713` (2026-11-18); the branch also carries the local T8.1/8.2 docs that were not on `main`.
+
+### 26.4 Next
+
+**T8.4c** — make the four fields editable, add Save/Cancel/Reset, validation, and write `settings.json`; JACK-owned fields disabled/annotated. Then T8.4d relaunch.

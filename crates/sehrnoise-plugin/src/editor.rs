@@ -12,9 +12,10 @@ use sehrnoise_core::NUM_BANDS;
 
 use crate::access::{EditorAccess, ParamAccess};
 use crate::control::Control;
-use crate::{EDITOR_SIZE, SehrNoiseParams};
+use crate::settings::{SettingsPanel, SettingsStore, SettingsView};
 use crate::ui;
 use crate::userpresets::UserPresetStore;
+use crate::{SehrNoiseParams, EDITOR_SIZE};
 
 /// How far the random curve reaches, in dB.
 const RANDOM_RANGE_DB: f32 = 12.0;
@@ -42,7 +43,9 @@ const MIN_SCALE: f32 = 0.5;
 fn scale_for_window(physical_width: f32, physical_height: f32, base_ppp: f32) -> f32 {
     let relative_width = physical_width / (EDITOR_SIZE[0] * base_ppp);
     let relative_height = physical_height / (EDITOR_SIZE[1] * base_ppp);
-    relative_width.min(relative_height).clamp(MIN_SCALE, MAX_SCALE)
+    relative_width
+        .min(relative_height)
+        .clamp(MIN_SCALE, MAX_SCALE)
 }
 
 /// The zoom's step, in fractions of the design size: 1/20 = 5 %.
@@ -77,6 +80,9 @@ pub struct SehrNoiseApp {
     /// Save button writes back through it. User-interface state: the audio
     /// thread does not see it.
     store: UserPresetStore,
+    /// The launch settings the Settings modal shows. Its view is `None` in
+    /// the plugin editor: the settings are standalone-only (T8.4b).
+    settings: SettingsPanel,
     /// The host's gateway to the parameters.
     ///
     /// It is only there once the editor has been spawned.
@@ -98,11 +104,44 @@ impl SehrNoiseApp {
             params,
             control,
             store: UserPresetStore::load(),
+            settings: SettingsPanel::new(standalone_settings()),
             gui: None,
             base_ppp: None,
             applied_scale: None,
         }
     }
+}
+
+/// Whether this process is the standalone application, which is the only
+/// place the Settings modal belongs (T8.4b).
+fn running_as_standalone() -> bool {
+    // The standalone's `main` sets this before the wrapper creates the
+    // editor; the executable name is the fallback for older launchers.
+    if std::env::var_os("SEHRNOISE_STANDALONE").is_some() {
+        return true;
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+        })
+        .is_some_and(|stem| is_standalone_stem(&stem))
+}
+
+/// The standalone binary's name, without its extension.
+fn is_standalone_stem(stem: &str) -> bool {
+    stem == "sehrnoise-standalone"
+}
+
+/// The settings to show in the modal, or `None` in a plugin editor.
+fn standalone_settings() -> Option<SettingsView> {
+    if !running_as_standalone() {
+        return None;
+    }
+    let store = SettingsStore::load();
+    let args: Vec<String> = std::env::args().collect();
+    Some(SettingsView::from_launch(store.settings(), &args))
 }
 
 impl NiceEguiApp for SehrNoiseApp {
@@ -155,7 +194,9 @@ impl NiceEguiApp for SehrNoiseApp {
         // pixels-per-point, so fonts, sliders and spacing all follow —
         // the box's size in logical points never changes, and none of
         // T7.10's no-wiggle guarantees are touched.
-        let base = *self.base_ppp.get_or_insert_with(|| ui.ctx().pixels_per_point());
+        let base = *self
+            .base_ppp
+            .get_or_insert_with(|| ui.ctx().pixels_per_point());
         let rect = ui.max_rect();
         let ppp = ui.ctx().pixels_per_point();
         let scale = quantised_scale(scale_for_window(
@@ -179,7 +220,7 @@ impl NiceEguiApp for SehrNoiseApp {
         }
 
         let access = EditorAccess::new(self.params.clone(), self.control.clone(), gui);
-        let actions = ui::draw(ui, &access, &mut self.store);
+        let actions = ui::draw(ui, &access, &mut self.store, &mut self.settings);
 
         if actions.randomize {
             // A new curve, and a new seed for the noise behind it.
@@ -201,6 +242,16 @@ impl NiceEguiApp for SehrNoiseApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The plugin editor is not the standalone application, so it must not
+    /// grow a Settings button (T8.4b).
+    #[test]
+    fn the_plugin_editor_has_no_settings_view() {
+        assert!(!running_as_standalone());
+        assert!(standalone_settings().is_none());
+        assert!(is_standalone_stem("sehrnoise-standalone"));
+        assert!(!is_standalone_stem("sehrnoise_plugin-0123"));
+    }
 
     /// The default window (T7.9) draws exactly as before: zoom 1.0.
     #[test]

@@ -107,15 +107,6 @@ fixes it. See HANDOFF.md §4.
       file on Linux/Windows, directory on macOS), VST3 bundle, standalone
       binary + four release documents, unpacked as one directory. Note `.clap`
       file/bundle distinction — cost one script revision.
-- [ ] T6.3 Publish `sehrnoise-core` to crates.io, tag `v0.1.0`
-      — crate now **packages + verifies** (`cargo package -p
-      sehrnoise-core`); release archives built + verified locally (T6.2,
-      HANDOFF.md §18.4); design decisions signed off (D21); **first commit
-      exists** (`5306f7f`, made at author's request). Left: author's crates.io
-      account — `cargo login`, then `cargo publish -p sehrnoise-core`, then
-      GitHub repo at URL in workspace `repository` field, then tag `v0.1.0`
-      — tag push fills release with CI archives.
-
 
 ---
 
@@ -221,7 +212,7 @@ Decisions taken face to face; all implemented + tested this session:
       labeled "Warp" + "Width". **Done same day**: `ui.rs`'s
       `warp_row`/`width_row` now labelled ComboBoxes writing through same
       access; nothing else moved.
-- [ ] **T7.3 Top end above band bank.** Measured with
+- [x] **T7.3 Top end above band bank.** Closed by author — not implemented. Measured with
       `tools/spectest --bin top_end` (added this session): peaking filter's
       cut returns to 0 dB far from centre, so above top band (13 kHz) raw
       white noise leaks to Nyquist.
@@ -381,7 +372,7 @@ Decisions taken face to face; all implemented + tested this session:
       again; `titlebar.rs`, `x11rb` dep and its debug hooks deleted;
       centred box anchors to the whole window again. Verified: 99 tests
       green, zero warnings.
-- [ ] **T7.15 Resize jitter.** (Author, 2026-11-17, after T7.14: "almost
+- [x] **T7.15 Resize jitter.** Closed by author — not implemented. (Author, 2026-11-17, after T7.14: "almost
       perfect, MUCH MUCH better, but I noticed some jitteriness when
       resizing.") The zoom is quantised (5 % steps) + hysteresis-guarded,
       so the earlier endless creep is gone; what is left is a slight
@@ -392,6 +383,140 @@ Decisions taken face to face; all implemented + tested this session:
       baseview resizes lag the compositor. First probe: reproduce with
       `SEHRNOISE_TITLEBAR_*` gone — debug logging for the zoom itself
       does not exist yet; add it before changing code.
+
+## Phase 8 — touch ups, docs, testing, shipping (author, 2026-11-23)
+
+- [ ] **T8.1 Documentation.** `README.md` is both user guide and GitHub front page.
+      Merge the two into one short file: what it is; download + run per OS;
+      first sound + Linux "no sound → install `pipewire-jack`"; controls as
+      plain "this does that" lines; presets/Save; links to LICENSE,
+      PROVENANCE.md, CLEAN_ROOM.md. No plugin text, no `cargo` commands.
+      Cap near 120 lines.
+- [ ] **T8.2 Testing — standalone only.** Owner: author. Add `TESTING.md`
+      checklist, one row per OS: unzip, launch, sound, master/mute,
+      presets/Save, resize. Mark "not available" where no machine exists.
+      Plugin testing out of scope (see T9.1).
+- [ ] **T8.3 Shipping/Releasing.** Owner: author. Make pickup easy on GitHub:
+      repo + push `main`, tag `v0.1.x`, check CI attaches the three per-OS
+      zips, plain install steps in the release text linked from README.
+      Done when a friend on a fresh machine downloads the zip, follows the
+      README, hears sound in under five minutes, needs no Rust toolchain.
+- [ ] **T8.4 Settings menu ("touch ups") — parent.** (Author, 2026-12-04.)
+      A **Settings** button to the right of **Save** opens an in-window modal
+      for the audio-output settings that today exist only as command-line
+      arguments. Standalone only; the plugin editor (frozen, T7.11) does not
+      grow a settings path. Parent closes when T8.4a–d are done.
+
+      **Settings exposed (v1):** `backend` (`Auto` / `Alsa` / `Jack` /
+      `Dummy`), `output-device`, `sample-rate`, `period-size`. Default
+      backend = **Auto** (author, 2026-12-04): try the best guess first —
+      nice-plug's order is JACK, then ALSA, then dummy — and let the user
+      pin one explicitly. Auto chooses the backend, not the output device:
+      unless a device is picked, ALSA uses its own `default`. The set is
+      open-ended: later audio-output settings join the same file and menu.
+
+      **Storage:** versioned `settings.json` beside `user-presets.json` in
+      the config directory (`~/.config/sehrnoise/` on Linux, equivalent
+      platform dirs elsewhere). Separate from presets: saving settings never
+      touches user presets. Explicit **Save**, **Cancel**, **Reset to
+      defaults** — no auto-save.
+
+      **Precedence:** explicit CLI flag > saved setting > built-in default.
+      A field overridden by the command line is marked as overridden for that
+      run; editing it changes the saved value, not the running process.
+
+      **Apply:** backend / device / rate / period are startup-only in
+      nice-plug. Save writes the file, then **automatically relaunches**:
+      spawn the current executable with the same arguments and environment,
+      then exit the old process. No fake live-apply. User presets survive;
+      unsaved panel state is lost unless a session snapshot is added later
+      (not this ticket). **Live audio-only restart is out of scope:** the
+      standalone wrapper owns a compile-time `Backend` type
+      (`Wrapper<P, B>`), built before the audio thread and with no
+      reconfiguration API. Swapping ALSA/JACK live needs a vendored/patched
+      nice-plug or our own audio host — a separate project, not a touch-up.
+
+      **Help section — ALSA + USB interface.** Short Linux quick-fix block
+      inside the modal for the common "USB interface is PipeWire's default
+      but the app plays to onboard ALSA" case:
+      - check the default sink (`pactl info`, `wpctl status`);
+      - route ALSA's `default` through PipeWire:
+        `sudo ln -s /usr/share/alsa/alsa.conf.d/99-pipewire-default.conf /etc/alsa/conf.d/99-pipewire-default.conf`
+      - recommend the modern PipeWire stack (`pipewire-audio`,
+        `pipewire-pulse`; `pipewire-jack` only when a JACK client needs it);
+      - set `period-size` 1024 when the ALSA/PipeWire plugin rejects 512.
+      State plainly that the app defaults to **Auto** and falls back to ALSA,
+      and that `pipewire-pulse` is the recommended PulseAudio-compatible
+      server. The app never changes system audio configuration itself.
+
+      **Slices:**
+
+      - [x] **T8.4a Persisted launch settings.** **Blocked by: none.**
+            Add the settings store and wire it into startup. The app reads
+            `settings.json`, merges CLI > saved > defaults, and injects
+            `--backend`, `--output-device`, `--sample-rate` and
+            `--period-size`. A missing or corrupt file starts from defaults
+            without destroying the original. An explicit period disables the
+            current supported-size probe; an absent one keeps today's probe.
+            No UI. Done when merge/validation tests pass and a hand-written
+            file changes the launched route. **Done (2026-12-04):**
+            `crates/sehrnoise-standalone/src/settings.rs` (new) stores the
+            optional fields, parses strictly (unknown/misspelled keys are
+            refused), validates rate/period/device, and copies
+            unreadable/unknown-version files to `settings.json.bak`.
+            `merge_args` appends saved flags only where the CLI did not set
+            them; `main.rs` merges before the period probe, so a saved/CLI
+            period skips the probe, as does JACK/Dummy. A backend this
+            platform lacks (ALSA on macOS/Windows) is not injected; launch
+            falls back to Auto. Reuses `userpresets::default_config_dir`
+            (new public helper) so the file lands beside `user-presets.json`.
+            18 standalone tests; 117 workspace tests green.
+
+      - [x] **T8.4b Settings modal: values + Linux help.**
+            **Blocked by: T8.4a.** Standalone-only **Settings** button right
+            of Save; modal shows the configured backend / device / rate /
+            period, CLI-override markers, and the ALSA/USB/PipeWire help
+            section above. Read-only. Hidden in the plugin editor and while
+            the Save-preset name prompt is open, so the row keeps its
+            height. Done when the modal draws at 575×310, the help is
+            readable, and the plugin editor has no Settings button.
+            **Done (2026-12-04):** `settings.rs` moved from the standalone
+            crate into `sehrnoise-plugin`, so the shared panel can read it;
+            `SettingsView` overlays CLI values on saved ones and
+            `LaunchOverrides` marks the fields the command line set. The
+            button sits right of Save, appears only when the executable is
+            `sehrnoise-standalone`, and is hidden while the Save prompt is
+            open. The modal is read-only: four fields + markers + the Linux
+            ALSA/USB/PipeWire help (Linux only) in a scroll area; Close,
+            Escape and a backdrop click close it. Long device names are
+            shortened in the middle (full name on hover) so the suffix stays
+            visible. The preset row was tightened (18-char display names,
+            4 pt gaps, 5 pt button padding) so it still fits the 442 pt panel
+            with the extra button. 63 plugin + 4 standalone tests; 130
+            workspace tests green.
+
+      - [ ] **T8.4c Editable settings + save/cancel/reset.**
+            **Blocked by: T8.4b.** Backend/device/rate/period become
+            editable, with validation and JACK-owned fields disabled and
+            annotated. **Save** writes `settings.json`; **Cancel** discards;
+            **Reset** restores defaults without saving until Save is
+            pressed. CLI-overridden fields stay marked. No relaunch yet.
+            Done when a saved value round-trips through the file and invalid
+            input is refused with a visible reason.
+
+      - [ ] **T8.4d Relaunch to apply.** **Blocked by: T8.4c.** After Save,
+            spawn the current executable with the same arguments and
+            environment, then exit. The replacement reads the saved settings
+            and opens the new route. Exactly one process continues; user
+            presets survive; unsaved panel state is called out as lost.
+            Done when changing period/backend restarts once and the new
+            process uses the new values.
+
+## Phase 9 — plugin fate
+
+- [ ] **T9.1 Decide plugin fate.** Decide, do not build: remove plugin crates,
+      bundles, CI steps and zip contents — or implement the missing plugin
+      options. Until decided, the release zip keeps CLAP/VST3 bundles.
 
 Status as of the stop: see [HANDOFF.md](HANDOFF.md) for environment findings,
 verified toolchain results, measurement findings about band bank, deviations
@@ -405,6 +530,5 @@ test (T7.8).
 
 **First commit: `5306f7f`** (author asked; nothing pushed — no remote yet).
 
-**Next: T6.3** — publishing `sehrnoise-core` to crates.io + tagging
-`v0.1.0`. Needs author's crates.io account (`cargo login`); code, packaging,
-design decisions all in place. Then T7.1–T7.9.
+**Next: T8.1** — merge user guide into `README.md`; then T8.2 testing,
+T8.3 shipping. T9.1 decides plugin fate.
